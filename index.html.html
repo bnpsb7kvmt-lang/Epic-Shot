@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>EpicShot by EpicBrews</title>
+<style>
+:root{color-scheme:light dark;--bg:#f3f4f2;--card:#fff;--ink:#191c1a;--mute:#6b726d;--line:#e1e4e0;--flow:#c25e12;--weight:#1f6b4a;--pre:#c25e1214}
+@media(prefers-color-scheme:dark){:root{--bg:#141715;--card:#1d211e;--ink:#eef1ed;--mute:#98a19a;--line:#313732;--flow:#f09a4f;--weight:#62c497;--pre:#f09a4f1c}}
+body{margin:0 auto;max-width:620px;padding:env(safe-area-inset-top) 16px calc(24px + env(safe-area-inset-bottom));background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif}
+header{display:flex;justify-content:space-between;align-items:center;padding:16px 0}
+h1{margin:0;font-size:26px;letter-spacing:-.02em}h1 small{display:block;font-size:13px;font-weight:400;color:var(--mute);letter-spacing:0}
+h2{font-size:17px;margin:24px 0 8px}
+button,input{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:11px 14px}
+.main{width:100%;background:var(--ink);color:var(--bg);border:0;font-weight:600;padding:15px}
+.card{background:var(--card);border-radius:16px;padding:14px;margin-bottom:10px}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);text-align:center;font-variant-numeric:tabular-nums}
+.stats b{display:block;font-size:30px;font-weight:600}.stats span{font-size:13px;color:var(--mute)}
+#w{color:var(--weight)}#f{color:var(--flow)}
+canvas{width:100%;height:270px;display:block}
+.row{display:flex;gap:8px;margin:10px 0}.row>*{flex:1}
+input{width:4em;padding:6px 8px}#name{width:100%;padding:12px}
+#msg{color:var(--mute);font-size:14px;min-height:1.4em}
+.item{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.item small{display:block;color:var(--mute)}
+pre{white-space:pre-wrap;word-break:break-all;font-size:12px}
+</style></head><body>
+<header><h1>EpicShot<small>by EpicBrews</small></h1><button id="con">Connect scale</button></header>
+<div class="card stats"><div><b id="w">0.0</b><span>weight (g)</span></div><div><b id="f">0.0</b><span>flow (g/s)</span></div><div><b id="t">0:00</b><span>time</span></div></div>
+<div class="card"><small>Shaded area: preinfusion</small><canvas id="c" aria-label="Weight and flow over time"></canvas></div>
+<p id="msg">Connect your scale or run the demo.</p>
+<div class="row"><label>Preinfusion: <input id="pre" type="number" min="0" max="60" value="30"> s</label></div>
+<div class="row"><input id="name" type="text" placeholder="Name this shot" aria-label="Shot name" maxlength="40"></div>
+<button class="main" id="save">Save shot</button>
+<div class="row"><button id="tare">Tare and reset</button><button id="demo">Demo</button></div>
+
+<h2>History</h2><div id="hist"></div>
+<details><summary>Scale setup (first connection)</summary>
+<p>Put a known weight on the scale, enter its grams, then tap Find weight.</p>
+<input id="known" type="number" value="100"> <button id="find">Find weight</button><pre id="log">No data yet.</pre></details>
+<script>
+const $=i=>document.getElementById(i);
+const store={get(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v));return true}catch{return false}}};
+let pts=[],t0=null,done=false,rise=0,zero=0,raw=0,packets={},decoder=store.get('es-dec',null),timer,ref=null,brews=store.get('es-brews',[]);
+const clock=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0');
+const say=m=>$('msg').textContent=m;
+function show(w,f,s){$('w').textContent=w.toFixed(1);$('f').textContent=f.toFixed(1);$('t').textContent=clock(s)}
+function reset(){clearInterval(timer);zero=raw;pts=[];t0=null;done=false;show(0,0,0);draw()}
+function add(g){
+  const jump=Math.abs(g-raw)>5;raw=g;const now=performance.now()/1000;
+  if(done)return;
+  // auto-tare when a cup is placed or removed
+  if(jump&&(t0===null||now-t0<2)){zero=g;t0=null;pts=[];show(0,0,0);draw();return}
+  const w=g-zero;
+  if(t0===null){if(w<0.3){if(w<-0.3)zero=g;show(w,0,0);return}t0=rise=now}
+  else if(jump){done=true;return}
+  if(!pts.length||w>pts.at(-1).w+0.15)rise=now;
+  if(w>5&&now-rise>5){done=true;say('Shot finished. Save it, or tap Tare to start again.');return}
+  const s=now-t0;let old=pts[0];
+  for(let i=pts.length-1;i>=0;i--)if(s-pts[i].s>=1){old=pts[i];break}
+  const f=old&&s>old.s?Math.max(0,(w-old.w)/(s-old.s)):0;
+  pts.push({s,w,f});show(w,f,s);draw();
+}
+function draw(){
+  const c=$('c'),d=devicePixelRatio||1,W=c.clientWidth,H=c.clientHeight,x=c.getContext('2d'),css=getComputedStyle(document.body),v=n=>css.getPropertyValue(n);
+  c.width=W*d;c.height=H*d;x.scale(d,d);
+  const all=pts.concat(ref?ref.pts:[]);
+  const end=Math.max(30,...all.map(p=>p.s)),mw=Math.max(40,...all.map(p=>p.w))*1.08,mf=Math.max(4,...all.map(p=>p.f))*1.08;
+  const L=34,R=26,T=18,B=20,X=s=>L+s/end*(W-L-R),Y=(n,m)=>H-B-n/m*(H-T-B);
+  x.fillStyle=v('--pre');x.fillRect(L,T,X(Math.min(end,Math.max(0,+$('pre').value)))-L,H-T-B);
+  x.font='11px system-ui';x.strokeStyle=v('--line');
+  for(let i=0;i<=4;i++){const y=Y(i,4);x.beginPath();x.moveTo(L,y);x.lineTo(W-R,y);x.stroke();
+    x.fillStyle=v('--weight');x.fillText(Math.round(mw*i/4),0,y+4);x.fillStyle=v('--flow');x.fillText(Math.round(mf*i/4),W-R+6,y+4)}
+  x.fillStyle=v('--mute');x.fillText('0',L,H-4);x.fillText(clock(end),W-R-24,H-4);
+  const line=(a,k,m,col,dash)=>{x.strokeStyle=v(col);x.lineWidth=2.5;x.setLineDash(dash?[4,4]:[]);x.globalAlpha=dash?.5:1;x.beginPath();
+    a.forEach((p,i)=>i?x.lineTo(X(p.s),Y(p[k],m)):x.moveTo(X(p.s),Y(p[k],m)));x.stroke()};
+  if(ref){line(ref.pts,'w',mw,'--weight',1);line(ref.pts,'f',mf,'--flow',1)}
+  line(pts,'w',mw,'--weight');line(pts,'f',mf,'--flow');
+}
+function list(){
+  const h=$('hist');h.textContent=brews.length?'':'Your saved shots appear here.';
+  brews.forEach((b,i)=>{
+    const e=document.createElement('div'),last=b.pts.at(-1);e.className='card item';
+    e.innerHTML=`<div><span></span><small>${last.w.toFixed(0)} g, ${clock(last.s)}</small></div><div><button></button> <button>Delete</button></div>`;
+    e.querySelector('span').textContent=b.name;const [r,del]=e.querySelectorAll('button');r.textContent=ref===b?'Reference ✓':'Reference';
+    r.onclick=()=>{ref=ref===b?null:b;list();draw()};
+    del.onclick=()=>{if(del.textContent==='Delete'){del.textContent='Sure?';return}if(ref===b)ref=null;brews.splice(i,1);store.set('es-brews',brews);list();draw()};
+    h.append(e);
+  });
+}
+$('save').onclick=()=>{
+  if(!pts.length){say('Nothing to save yet. Pull a shot first.');return}
+  brews.unshift({name:$('name').value.trim()||new Date().toLocaleString('en-GB',{dateStyle:'medium',timeStyle:'short'}),pts:pts.slice()});
+  brews=brews.slice(0,20);$('name').value='';say(store.set('es-brews',brews)?'Shot saved.':'This browser does not allow permanent saving.');list();
+};
+function read(a,d){let n=0;for(let k=0;k<d.len;k++)n=n*256+a[d.off+(d.le?d.len-1-k:k)];const m=256**d.len;if(n>=m/2)n-=m;return n/d.div}
+function onData(e){
+  const a=new Uint8Array(e.target.value.buffer),id=e.target.uuid;packets[id]=a;
+  $('log').textContent=Object.entries(packets).map(([k,p])=>k.slice(4,8)+': '+[...p].map(b=>b.toString(16).padStart(2,'0')).join(' ')).join('\n');
+  if(decoder&&id===decoder.id&&a.length===decoder.size)add(read(a,decoder));
+}
+$('con').onclick=async()=>{
+  if(!navigator.bluetooth){say('This browser has no Bluetooth support. On iPhone, use the Bluefy app.');return}
+  try{
+    reset();
+    const dev=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[0xffe0,0xfff0,0xffb0,0xffc0,0x181d]});
+    const g=await dev.gatt.connect();let n=0;
+    for(const s of await g.getPrimaryServices())for(const ch of await s.getCharacteristics())
+      if(ch.properties.notify||ch.properties.indicate){ch.addEventListener('characteristicvaluechanged',onData);await ch.startNotifications();n++}
+    say(n?(decoder?'Connected.':'Connected. Now do the scale setup below.'):'Connected, but no data channel found.');
+  }catch(err){say('Could not connect: '+err.message)}
+};
+$('find').onclick=()=>{
+  const k=+$('known').value;
+  for(const[id,a]of Object.entries(packets))for(const div of[10,100,1])for(const len of[2,3,4])for(const le of[false,true])for(let off=0;off+len<=a.length;off++){
+    const d={id,size:a.length,off,len,le,div};
+    if(Math.abs(read(a,d)-k)<=0.3){decoder=d;store.set('es-dec',d);raw=0;reset();say('Weight found. Remove it, place your cup, then tap Tare.');return}
+  }
+  say('Not found. Check the weight, or send me the data below.');
+};
+$('demo').onclick=()=>{
+  raw=0;reset();let g=0,i=0;
+  timer=setInterval(()=>{const s=++i/5;g+=(s<7?0.4:s<30?1.7:0)/5;add(g);if(s>37)clearInterval(timer)},200);
+};
+$('tare').onclick=reset;$('pre').value=store.get('es-pre',30);$('pre').oninput=()=>{store.set('es-pre',+$('pre').value);draw()};onresize=draw;list();draw();
+</script></body></html>
